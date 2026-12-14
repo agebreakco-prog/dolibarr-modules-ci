@@ -1,0 +1,55 @@
+name: test
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: php -l (PHP ${{ matrix.php }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['7.4', '8.1']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+          tools: none
+      - name: Prepare module sources
+        run: bash ci/prepare.sh
+      - name: Lint every PHP file
+        run: |
+          fail=0
+          n=0
+          while IFS= read -r -d '' f; do
+            n=$((n+1))
+            php -l "$f" || fail=1
+          done < <(find build/marginguard build/propalexpire -name '*.php' -print0)
+          echo "Checked $n PHP files"
+          test "$n" -gt 0
+          test "$fail" -eq 0
+
+  install:
+    name: Install on Dolibarr 20 + MariaDB
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare module sources
+        run: bash ci/prepare.sh
+      - name: Start MariaDB and Dolibarr 20
+        run: bash ci/start.sh
+      - name: Copy modules, enable them, test trigger and cron
+        run: bash ci/run.sh
+      - name: Container logs
+        if: always()
+        run: |
+          docker logs doli 2>&1 | tail -n 200 || true
+          docker exec doli sh -c 'tail -n 200 /var/www/documents/dolibarr.log 2>/dev/null' || true
