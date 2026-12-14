@@ -71,6 +71,8 @@ foreach (array('modSociete', 'modProduct', 'modPropale', 'modCommande', 'modFact
 		ci_fail("activateModule($mod): ".implode(' | ', (array) $res['errors']));
 	}
 	ci_ok("enabled $mod");
+	// Reload constants like a new HTTP request would (activateModule skips deps only if their const is loaded)
+	$conf->setValues($db);
 }
 $conf->setValues($db);
 foreach (array('marginguard', 'propalexpire') as $m) {
