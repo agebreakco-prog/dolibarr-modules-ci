@@ -123,6 +123,21 @@ if (method_exists($sales, 'loadRights')) {
 } else {
 	$sales->getrights('', 1);
 }
+if (!$sales->hasRight('propal', 'creer')) {
+	// Fallback: grant the proposal rights in memory (what the user card checkbox would give)
+	echo "note: addrights() did not load propal rights, setting them in memory\n";
+	if (!isset($sales->rights->propal) || !is_object($sales->rights->propal)) {
+		$sales->rights->propal = new stdClass();
+	}
+	$sales->rights->propal->lire = 1;
+	$sales->rights->propal->creer = 1;
+}
+if (!$sales->hasRight('propal', 'creer')) {
+	ci_fail('test user has no propal create right');
+}
+if ($sales->hasRight('marginguard', 'bypass')) {
+	ci_fail('test user unexpectedly has the MarginGuard bypass right');
+}
 
 // 3. MarginGuard: below-cost line must block validation for the non-admin user
 $p = new Propal($db);
@@ -140,10 +155,14 @@ if ($r <= 0) {
 }
 $p->fetch($pid);
 $res = $p->valid($sales);
+$msg = $p->error.' '.implode(' / ', (array) $p->errors);
 if ($res > 0) {
 	ci_fail('MarginGuard did not block a below-cost proposal for a non-admin user');
 }
-ci_ok('MarginGuard blocked non-admin validation: '.$p->error.' '.implode(' / ', (array) $p->errors));
+if (strpos($msg, 'MarginGuard') === false || (strpos($msg, 'below cost') === false && strpos($msg, 'MarginGuardBelowCost') === false)) {
+	ci_fail('validation failed for another reason than MarginGuard: '.$msg);
+}
+ci_ok('MarginGuard blocked non-admin validation: '.$msg);
 
 // Admin must be able to validate
 $p = new Propal($db);
