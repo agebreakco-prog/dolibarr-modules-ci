@@ -41,6 +41,12 @@ L3=$(loc h3.txt); echo "change submit -> $L3"
 case "$L3" in *index.php*) ;; *) echo "Password change did not redirect to home"; exit 1;; esac
 code=$(curl -sS -c "$K" -b "$K" -D h4.txt -o home.html -w '%{http_code}' "$B/index.php")
 echo "after change: index.php -> HTTP $code $(loc h4.txt)"
-[ "$code" = "200" ] || { echo "Still redirected after the change"; exit 1; }
+# Core may redirect (e.g. admin/index.php "setupnotcomplete" on a bare install); only the change page is a failure
+case "$(loc h4.txt)" in *pwdexpiry/changepassword.php*) echo "Still redirected to the change page after the change"; exit 1;; esac
+if [ "$code" != "200" ]; then
+  code=$(curl -sS -L -c "$K" -b "$K" -o home.html -w '%{http_code} %{url_effective}' "$B/index.php")
+  echo "followed: $code"
+  case "$code" in *pwdexpiry/changepassword.php*) echo "Ended on the change page after the change"; exit 1;; esac
+fi
 if grep -q 'name="username"' home.html; then echo "Session lost after the change"; exit 1; fi
 echo "PwdExpiry web flow OK"
