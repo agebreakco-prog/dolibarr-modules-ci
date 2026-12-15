@@ -31,7 +31,7 @@ jobs:
           while IFS= read -r -d '' f; do
             n=$((n+1))
             php -l "$f" || fail=1
-          done < <(find build/marginguard build/propalexpire -name '*.php' -print0)
+          done < <(find build/marginguard build/propalexpire build/pwdexpiry -name '*.php' -print0)
           echo "Checked $n PHP files"
           test "$n" -gt 0
           test "$fail" -eq 0
@@ -46,7 +46,7 @@ jobs:
         run: bash ci/prepare.sh
       - name: Start MariaDB and Dolibarr 20
         run: bash ci/start.sh
-      - name: Copy modules, enable them, test trigger and cron
+      - name: Copy modules, enable them, test triggers, cron and login hooks
         run: bash ci/run.sh
       - name: Container logs
         if: always()
