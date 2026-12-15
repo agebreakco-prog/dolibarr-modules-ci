@@ -311,6 +311,9 @@ ci_ok('self change clears the flag');
 
 // Reuse of the current and of an older password is refused
 foreach (array('Ci-Pwd-Own-First-2026', 'Ci-Pwd-Initial-2026') as $old) {
+	// setPassword() returns 0 without calling triggers when the UPDATE changes no row
+	// (same hash and same flagdelsessionsbefore second), so let the clock move first
+	sleep(2);
 	$pu = ci_pwd_user($db, $puid);
 	$r = ci_pwd_set($pu, $pu, $old);
 	$msg = $pu->error.' '.implode(' / ', (array) $pu->errors);
@@ -318,7 +321,7 @@ foreach (array('Ci-Pwd-Own-First-2026', 'Ci-Pwd-Initial-2026') as $old) {
 		ci_fail('reused password accepted: '.$old);
 	}
 	if (strpos($msg, 'already used') === false && strpos($msg, 'PwdExpiryErrReused') === false) {
-		ci_fail('reuse refused for another reason: '.$msg);
+		ci_fail('reuse refused for another reason (r='.$r.', pwd '.$old.'): '.$msg);
 	}
 }
 ci_ok('history refuses the last passwords');
