@@ -2,7 +2,7 @@
 set -euo pipefail
 CUSTOM=$(docker exec doli sh -c 'ls -d /var/www/html/custom 2>/dev/null || true')
 [ -n "$CUSTOM" ] || { docker exec doli mkdir -p /var/www/html/custom; CUSTOM=/var/www/html/custom; }
-for m in marginguard propalexpire; do
+for m in marginguard propalexpire pwdexpiry; do
   docker cp "build/$m" "doli:$CUSTOM/$m"
 done
 docker exec doli chown -R www-data:www-data "$CUSTOM" || true
@@ -17,7 +17,7 @@ docker exec -u www-data -w /var/www/html doli php -d display_errors=stderr -d er
 bash ci/webcheck.sh
 
 docker logs doli > doli-container.log 2>&1 || true
-if grep -E "PHP (Fatal|Parse|Warning|Notice|Deprecated)" doli-container.log | grep -E "custom/(marginguard|propalexpire)"; then
+if grep -E "PHP (Fatal|Parse|Warning|Notice|Deprecated)" doli-container.log | grep -E "custom/(marginguard|propalexpire|pwdexpiry)"; then
   echo "PHP errors/warnings from the modules in the Apache log"
   exit 1
 fi

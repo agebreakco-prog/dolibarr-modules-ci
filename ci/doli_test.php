@@ -1,8 +1,9 @@
 <?php
 /*
- * CLI install test for MarginGuard + PropalExpire on a fresh Dolibarr.
+ * CLI install test for MarginGuard + PropalExpire + PwdExpiry on a fresh Dolibarr.
  * Enables the modules, checks the MarginGuard trigger blocks a below-cost proposal for a
- * non-admin user, then runs the PropalExpire cron method (dry run, then real close).
+ * non-admin user, runs the PropalExpire cron method (dry run, then real close), then checks
+ * the PwdExpiry trigger, history, expiry and login hook (ci/webcheck.sh tests the redirect over HTTP).
  * Any PHP notice/warning/deprecation raised inside custom/ fails the test.
  */
 if (php_sapi_name() !== 'cli') {
@@ -65,7 +66,7 @@ if (empty($langs->defaultlang)) {
 $langs->loadLangs(array('main', 'admin', 'errors'));
 
 // 1. Enable core dependencies and both modules
-foreach (array('modSociete', 'modProduct', 'modPropale', 'modCommande', 'modFacture', 'modMargin', 'modCron', 'modMarginGuard', 'modPropalExpire') as $mod) {
+foreach (array('modSociete', 'modProduct', 'modPropale', 'modCommande', 'modFacture', 'modMargin', 'modCron', 'modMarginGuard', 'modPropalExpire', 'modPwdExpiry') as $mod) {
 	$res = activateModule($mod);
 	if (!empty($res['errors'])) {
 		ci_fail("activateModule($mod): ".implode(' | ', (array) $res['errors']));
@@ -75,7 +76,7 @@ foreach (array('modSociete', 'modProduct', 'modPropale', 'modCommande', 'modFact
 	$conf->setValues($db);
 }
 $conf->setValues($db);
-foreach (array('marginguard', 'propalexpire') as $m) {
+foreach (array('marginguard', 'propalexpire', 'pwdexpiry') as $m) {
 	if (!isModEnabled($m)) {
 		ci_fail("$m not enabled after activation");
 	}
@@ -235,6 +236,150 @@ foreach (array($pid, $pid2) as $id) {
 }
 ci_ok('real run closed both proposals as not signed');
 dolibarr_set_const($db, 'PROPALEXPIRE_DRY_RUN', '1', 'chaine', 0, '', $conf->entity);
+
+// 5. PwdExpiry
+dol_include_once('/pwdexpiry/lib/pwdexpiry.lib.php');
+dol_include_once('/pwdexpiry/class/actions_pwdexpiry.class.php');
+if (!function_exists('pwdexpiry_state') || !class_exists('ActionsPwdexpiry')) {
+	ci_fail('PwdExpiry lib or hook class not loadable');
+}
+foreach (array('pwdexpiry_user', 'pwdexpiry_history') as $t) {
+	if (!$db->query("SELECT COUNT(*) as nb FROM ".MAIN_DB_PREFIX.$t)) {
+		ci_fail("table $t missing: ".$db->lasterror());
+	}
+}
+if (getDolGlobalString('PWDEXPIRY_START') === '' || getDolGlobalString('PWDEXPIRY_HISTORY') !== '3') {
+	ci_fail('PwdExpiry constants not inserted (START/HISTORY)');
+}
+require_once DOL_DOCUMENT_ROOT.'/core/class/hookmanager.class.php';
+$hm = new HookManager($db);
+$hm->initHooks(array('login', 'main'));
+if (empty($hm->hooks['login']['pwdexpiry']) || empty($hm->hooks['main']['pwdexpiry'])) {
+	ci_fail('PwdExpiry hooks not registered for contexts login and main');
+}
+ci_ok('PwdExpiry tables, constants and hooks registered');
+
+// User created after activation must change at first login
+$st = pwdexpiry_state($db, $sales);
+if (!$st['must'] || $st['reason'] !== 'new') {
+	ci_fail('new user cisales not flagged (state '.json_encode($st).')');
+}
+ci_ok('new user flagged: must change (new)');
+
+$pu = new User($db);
+$pu->login = 'cipwd';
+$pu->lastname = 'Pwd';
+$pu->firstname = 'CI';
+$pu->admin = 0;
+$puid = $pu->create($user);
+if ($puid <= 0) {
+	ci_fail('User::create cipwd: '.$pu->error);
+}
+function ci_pwd_user($db, $id)
+{
+	$u = new User($db);
+	$u->fetch($id);
+	return $u;
+}
+function ci_pwd_set($target, $actor, $pass)
+{
+	$r = $target->setPassword($actor, $pass);
+	return (is_string($r) && $r !== '') ? 1 : (int) $r;
+}
+
+// Admin sets a password: user must change (reset)
+$pu = ci_pwd_user($db, $puid);
+if (ci_pwd_set($pu, $user, 'Ci-Pwd-Initial-2026') <= 0) {
+	ci_fail('admin setPassword failed: '.$pu->error.' '.implode(',', $pu->errors));
+}
+$st = pwdexpiry_state($db, ci_pwd_user($db, $puid));
+if (!$st['must'] || $st['reason'] !== 'reset') {
+	ci_fail('admin reset did not flag the user (state '.json_encode($st).')');
+}
+ci_ok('admin reset flags the user (reset)');
+
+// The user changes their own password: flag cleared, date recorded
+$pu = ci_pwd_user($db, $puid);
+if (ci_pwd_set($pu, $pu, 'Ci-Pwd-Own-First-2026') <= 0) {
+	ci_fail('self setPassword failed: '.$pu->error.' '.implode(',', $pu->errors));
+}
+$st = pwdexpiry_state($db, ci_pwd_user($db, $puid));
+if ($st['must'] || empty($st['last'])) {
+	ci_fail('self change did not clear the flag (state '.json_encode($st).')');
+}
+ci_ok('self change clears the flag');
+
+// Reuse of the current and of an older password is refused
+foreach (array('Ci-Pwd-Own-First-2026', 'Ci-Pwd-Initial-2026') as $old) {
+	$pu = ci_pwd_user($db, $puid);
+	$r = ci_pwd_set($pu, $pu, $old);
+	$msg = $pu->error.' '.implode(' / ', (array) $pu->errors);
+	if ($r > 0) {
+		ci_fail('reused password accepted: '.$old);
+	}
+	if (strpos($msg, 'already used') === false && strpos($msg, 'PwdExpiryErrReused') === false) {
+		ci_fail('reuse refused for another reason: '.$msg);
+	}
+}
+ci_ok('history refuses the last passwords');
+$pu = ci_pwd_user($db, $puid);
+if (ci_pwd_set($pu, $pu, 'Ci-Pwd-Own-Second-2026') <= 0) {
+	ci_fail('fresh password refused: '.$pu->error.' '.implode(',', $pu->errors));
+}
+ci_ok('fresh password accepted');
+
+// Expiry after 90 days
+dolibarr_set_const($db, 'PWDEXPIRY_MAX_DAYS', '90', 'chaine', 0, '', $conf->entity);
+$db->query("UPDATE ".MAIN_DB_PREFIX."pwdexpiry_user SET date_change = '".$db->idate(dol_now() - 85 * 86400)."' WHERE fk_user = ".((int) $puid));
+$st = pwdexpiry_state($db, ci_pwd_user($db, $puid));
+if ($st['must'] || $st['days_left'] === null || $st['days_left'] > 5 || $st['days_left'] < 3) {
+	ci_fail('85-day-old password state wrong: '.json_encode($st));
+}
+$db->query("UPDATE ".MAIN_DB_PREFIX."pwdexpiry_user SET date_change = '".$db->idate(dol_now() - 100 * 86400)."' WHERE fk_user = ".((int) $puid));
+$st = pwdexpiry_state($db, ci_pwd_user($db, $puid));
+if (!$st['must'] || $st['reason'] !== 'expired') {
+	ci_fail('100-day-old password not expired: '.json_encode($st));
+}
+ci_ok('expiry: warning at 85 days, expired at 100 days');
+
+// Login hook: landing page set for a Dolibarr login, not for an external login
+$h = new ActionsPwdexpiry($db);
+$act = '';
+$pu = ci_pwd_user($db, $puid);
+$h->afterLogin(array('dol_authmode' => 'ldap'), $pu, $act, $hm);
+if (!empty($pu->conf->MAIN_LANDING_PAGE)) {
+	ci_fail('afterLogin acted on an LDAP login');
+}
+$h->afterLogin(array('dol_authmode' => 'dolibarr'), $pu, $act, $hm);
+if (empty($pu->conf->MAIN_LANDING_PAGE) || $pu->conf->MAIN_LANDING_PAGE !== '/pwdexpiry/changepassword.php') {
+	ci_fail('afterLogin did not set the change page as landing page');
+}
+ci_ok('afterLogin sends an expired user to the change page');
+
+// Exempt login
+dolibarr_set_const($db, 'PWDEXPIRY_EXEMPT_LOGINS', 'someone, CIPWD', 'chaine', 0, '', $conf->entity);
+$st = pwdexpiry_state($db, ci_pwd_user($db, $puid));
+if ($st['must'] || $st['reason'] !== 'exempt') {
+	ci_fail('exempt login still flagged: '.json_encode($st));
+}
+dolibarr_del_const($db, 'PWDEXPIRY_EXEMPT_LOGINS', $conf->entity);
+dolibarr_set_const($db, 'PWDEXPIRY_MAX_DAYS', '0', 'chaine', 0, '', $conf->entity);
+ci_ok('exempt login skipped');
+
+// Leave cipwd with an admin-set password for the HTTP redirect test in ci/webcheck.sh
+$pu = ci_pwd_user($db, $puid);
+if (ci_pwd_set($pu, $user, 'Ci-Pwd-Web-Start-2026') <= 0) {
+	ci_fail('admin setPassword for web test failed: '.$pu->error);
+}
+$st = pwdexpiry_state($db, ci_pwd_user($db, $puid));
+if (!$st['must']) {
+	ci_fail('cipwd not flagged before web test');
+}
+$admst = pwdexpiry_state($db, $user);
+if ($admst['must']) {
+	ci_fail('admin is flagged, web checks would be redirected');
+}
+ci_ok('cipwd ready for the web redirect test');
 
 if (count($GLOBALS['ci_problems'])) {
 	ci_fail(count($GLOBALS['ci_problems']).' PHP notices/warnings raised inside the modules');
